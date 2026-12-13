@@ -20,10 +20,10 @@ jobs:
           node-version: '22'
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Run unit tests
-        run: npx tsx --test src/utils/groupLogic.test.ts
+        run: npm exec tsx -- --test src/utils/groupLogic.test.ts
 
       - name: TypeScript type check
         run: npm run lint
