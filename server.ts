@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import { createInitialState } from './src/data/seedData.ts';
+import { createInitialState } from './src/seed/initialState.ts';
 import type {
   AppState,
   AssignmentQuestion,
