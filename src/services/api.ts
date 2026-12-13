@@ -10,9 +10,12 @@ import type {
   Student,
   StudentWorkspace,
 } from '../types/unigroup';
+import { localFallbackStore } from './localFallbackStore';
 
 const SESSION_KEY = 'unigroup_session_student_id';
 const ADMIN_PIN_KEY = 'unigroup_admin_pin_session';
+
+class BackendUnavailableError extends Error {}
 
 export function getSavedStudentId(): string | null {
   try {
@@ -62,7 +65,27 @@ export function clearAdminPin(): void {
   }
 }
 
-async function handleJson<T>(res: Response): Promise<T> {
+let staticModeDetected =
+  typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io');
+
+async function fetchJsonApi<T>(url: string, init?: RequestInit): Promise<T> {
+  if (staticModeDetected) {
+    throw new BackendUnavailableError('Static GitHub Pages hosting.');
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url, init);
+  } catch {
+    throw new BackendUnavailableError('Backend server unreachable.');
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    staticModeDetected = true;
+    throw new BackendUnavailableError('Static hosting detected without API backend.');
+  }
+
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
@@ -70,41 +93,66 @@ async function handleJson<T>(res: Response): Promise<T> {
   return data as T;
 }
 
+async function withStaticFallback<T>(
+  request: () => Promise<T>,
+  fallback: () => T,
+): Promise<T> {
+  try {
+    return await request();
+  } catch (err) {
+    if (err instanceof BackendUnavailableError) {
+      return fallback();
+    }
+    throw err;
+  }
+}
+
 export async function fetchPublicInfo(): Promise<PublicAppInfo> {
-  const res = await fetch('/api/public');
-  return handleJson<PublicAppInfo>(res);
+  return withStaticFallback(
+    () => fetchJsonApi<PublicAppInfo>('./api/public'),
+    () => localFallbackStore.getPublicInfo(),
+  );
 }
 
 export async function loginStudentByModeApi(
   mode: LoginMode,
   value: string,
 ): Promise<{ student: Student; workspace: StudentWorkspace }> {
-  const res = await fetch('/api/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mode, value }),
-  });
-  return handleJson<{ student: Student; workspace: StudentWorkspace }>(res);
+  return withStaticFallback(
+    () =>
+      fetchJsonApi<{ student: Student; workspace: StudentWorkspace }>('./api/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode, value }),
+      }),
+    () => localFallbackStore.loginByMode(mode, value),
+  );
 }
 
 export async function fetchStudentWorkspaceApi(
   studentId: string,
 ): Promise<StudentWorkspace> {
-  const res = await fetch(`/api/workspace/${encodeURIComponent(studentId)}`);
-  return handleJson<StudentWorkspace>(res);
+  return withStaticFallback(
+    () => fetchJsonApi<StudentWorkspace>(`./api/workspace/${encodeURIComponent(studentId)}`),
+    () => localFallbackStore.getStudentWorkspace(studentId),
+  );
 }
 
 export async function castLeaderVoteApi(
   voterId: string,
   candidateId: string,
 ): Promise<GroupData> {
-  const res = await fetch('/api/votes', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ voterId, candidateId }),
-  });
-  const data = await handleJson<{ group: GroupData }>(res);
-  return data.group;
+  return withStaticFallback(
+    async () => {
+      const data = await fetchJsonApi<{ group: GroupData }>('./api/votes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ voterId, candidateId }),
+      });
+      return data.group;
+    },
+    () => localFallbackStore.castVote(voterId, candidateId),
+  );
 }
 
 export async function savePracticeApi(
@@ -112,43 +160,58 @@ export async function savePracticeApi(
   questionId: string,
   practice: Partial<QuestionPractice>,
 ): Promise<{ studentId: string; questionId: string; practice: QuestionPractice }> {
-  const res = await fetch('/api/practice', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ studentId, questionId, practice }),
-  });
-  return handleJson<{ studentId: string; questionId: string; practice: QuestionPractice }>(res);
+  return withStaticFallback(
+    () =>
+      fetchJsonApi<{ studentId: string; questionId: string; practice: QuestionPractice }>(
+        './api/practice',
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ studentId, questionId, practice }),
+        },
+      ),
+    () => localFallbackStore.savePractice(studentId, questionId, practice),
+  );
 }
 
 export async function verifyAdminPinApi(pin: string): Promise<{ verified: boolean; state: AppState }> {
-  const res = await fetch('/api/admin/verify', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pin }),
-  });
-  return handleJson<{ verified: boolean; state: AppState }>(res);
+  return withStaticFallback(
+    () =>
+      fetchJsonApi<{ verified: boolean; state: AppState }>('./api/admin/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin }),
+      }),
+    () => localFallbackStore.verifyAdminPin(pin),
+  );
 }
 
 export async function fetchAdminStateApi(pin: string): Promise<AppState> {
-  const res = await fetch('/api/admin/state', {
-    headers: { 'x-admin-pin': pin },
-  });
-  return handleJson<AppState>(res);
+  return withStaticFallback(
+    () =>
+      fetchJsonApi<AppState>('./api/admin/state', {
+        headers: { 'x-admin-pin': pin },
+      }),
+    () => localFallbackStore.getAdminState(pin),
+  );
 }
 
 export async function updateAdminSettingsApi(
   pin: string,
   payload: { deadlineIso?: string; courseInfo?: CourseInfo; newPin?: string },
 ): Promise<AppState> {
-  const res = await fetch('/api/admin/settings', {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-admin-pin': pin,
-    },
-    body: JSON.stringify(payload),
-  });
-  return handleJson<AppState>(res);
+  return withStaticFallback(
+    () =>
+      fetchJsonApi<AppState>('./api/admin/settings', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-pin': pin,
+        },
+        body: JSON.stringify(payload),
+      }),
+    () => localFallbackStore.updateAdminSettings(pin, payload),
+  );
 }
 
 export async function updateGroupQuestionsApi(
@@ -156,16 +219,20 @@ export async function updateGroupQuestionsApi(
   group: GroupCode,
   questions: AssignmentQuestion[],
 ): Promise<GroupData> {
-  const res = await fetch(`/api/admin/questions/${group}`, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-admin-pin': pin,
+  return withStaticFallback(
+    async () => {
+      const data = await fetchJsonApi<{ group: GroupData }>(`./api/admin/questions/${group}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-pin': pin,
+        },
+        body: JSON.stringify({ questions }),
+      });
+      return data.group;
     },
-    body: JSON.stringify({ questions }),
-  });
-  const data = await handleJson<{ group: GroupData }>(res);
-  return data.group;
+    () => localFallbackStore.updateGroupQuestions(pin, group, questions),
+  );
 }
 
 export async function updateGroupLeaderApi(
@@ -178,40 +245,50 @@ export async function updateGroupLeaderApi(
     resetVotes?: boolean;
   },
 ): Promise<GroupData> {
-  const res = await fetch(`/api/admin/leader/${group}`, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-admin-pin': pin,
+  return withStaticFallback(
+    async () => {
+      const data = await fetchJsonApi<{ group: GroupData }>(`./api/admin/leader/${group}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-pin': pin,
+        },
+        body: JSON.stringify(payload),
+      });
+      return data.group;
     },
-    body: JSON.stringify(payload),
-  });
-  const data = await handleJson<{ group: GroupData }>(res);
-  return data.group;
+    () => localFallbackStore.updateGroupLeader(pin, group, payload),
+  );
 }
 
 export async function updateRosterApi(
   pin: string,
   roster: Student[],
 ): Promise<{ roster: Student[]; groups: AppState['groups'] }> {
-  const res = await fetch('/api/admin/roster', {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-admin-pin': pin,
-    },
-    body: JSON.stringify({ roster }),
-  });
-  return handleJson<{ roster: Student[]; groups: AppState['groups'] }>(res);
+  return withStaticFallback(
+    () =>
+      fetchJsonApi<{ roster: Student[]; groups: AppState['groups'] }>('./api/admin/roster', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-pin': pin,
+        },
+        body: JSON.stringify({ roster }),
+      }),
+    () => localFallbackStore.updateRoster(pin, roster),
+  );
 }
 
 export async function resetSeedApi(pin: string): Promise<AppState> {
-  const res = await fetch('/api/admin/reset-seed', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-admin-pin': pin,
-    },
-  });
-  return handleJson<AppState>(res);
+  return withStaticFallback(
+    () =>
+      fetchJsonApi<AppState>('./api/admin/reset-seed', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-pin': pin,
+        },
+      }),
+    () => localFallbackStore.resetSeed(pin),
+  );
 }
