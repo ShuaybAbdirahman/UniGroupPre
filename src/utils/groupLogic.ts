@@ -1,4 +1,7 @@
 import type {
+  ActivityAction,
+  ActivityEvent,
+  ActivityOverview,
   AssignmentQuestion,
   CountdownParts,
   ElectionSummary,
@@ -8,6 +11,7 @@ import type {
   QuestionPractice,
   ReadinessSummary,
   Student,
+  StudentActivityStats,
 } from '../types/unigroup';
 import { GROUP_CODES } from '../types/unigroup';
 
@@ -330,4 +334,100 @@ export function exportRosterCsv(roster: Student[]): string {
     (s) => `${s.studentId},"${s.fullName.replace(/"/g, '""')}",${s.group},${s.batch}`,
   );
   return [header, ...rows].join('\n');
+}
+
+export function computeActivityOverview(
+  roster: Student[],
+  groups: Record<GroupCode, GroupData>,
+  practiceProgress: Record<string, Record<string, QuestionPractice>>,
+  activityLog: ActivityEvent[] | undefined,
+): ActivityOverview {
+  const events = Array.isArray(activityLog) ? activityLog : [];
+  const statsMap = new Map<string, StudentActivityStats>();
+
+  for (const student of roster) {
+    const groupData = groups[student.group];
+    const hasVoted = Boolean(groupData?.votes?.[student.studentId]);
+    const progress = practiceProgress[student.studentId] ?? {};
+    const readyCount = Object.values(progress).filter((p) => p?.isReady).length;
+
+    statsMap.set(student.studentId, {
+      student,
+      loginCount: 0,
+      questionsVisits: 0,
+      electionVisits: 0,
+      practiceSaves: 0,
+      hasVoted,
+      readyCount,
+      lastAction: null,
+      lastActiveAt: null,
+    });
+  }
+
+  let totalLogins = 0;
+  let totalQuestionsVisits = 0;
+  const uniqueLoggedInIds = new Set<string>();
+  const uniqueQuestionsIds = new Set<string>();
+  const uniqueElectionIds = new Set<string>();
+
+  for (const event of events) {
+    const stat = statsMap.get(event.studentId);
+    if (event.action === 'login') {
+      totalLogins += 1;
+      uniqueLoggedInIds.add(event.studentId);
+    } else if (event.action === 'questions_visit') {
+      totalQuestionsVisits += 1;
+      uniqueQuestionsIds.add(event.studentId);
+    } else if (event.action === 'election_visit') {
+      uniqueElectionIds.add(event.studentId);
+    }
+
+    if (!stat) continue;
+
+    if (event.action === 'login') {
+      stat.loginCount += 1;
+    } else if (event.action === 'questions_visit') {
+      stat.questionsVisits += 1;
+    } else if (event.action === 'election_visit') {
+      stat.electionVisits += 1;
+    } else if (event.action === 'practice_save') {
+      stat.practiceSaves += 1;
+    } else if (event.action === 'vote_cast') {
+      stat.hasVoted = true;
+    }
+
+    const currentLastMs = stat.lastActiveAt ? Date.parse(stat.lastActiveAt) : -1;
+    const eventMs = Date.parse(event.timestamp);
+    if (Number.isNaN(currentLastMs) || (!Number.isNaN(eventMs) && eventMs >= currentLastMs)) {
+      stat.lastActiveAt = event.timestamp;
+      stat.lastAction = event.action as ActivityAction;
+    }
+  }
+
+  const studentStats = Array.from(statsMap.values()).sort((a, b) => {
+    const aMs = a.lastActiveAt ? Date.parse(a.lastActiveAt) : -1;
+    const bMs = b.lastActiveAt ? Date.parse(b.lastActiveAt) : -1;
+    if (aMs !== bMs) {
+      return bMs - aMs;
+    }
+    if (a.hasVoted !== b.hasVoted) {
+      return a.hasVoted ? -1 : 1;
+    }
+    return a.student.fullName.localeCompare(b.student.fullName);
+  });
+
+  const recentEvents = [...events]
+    .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
+    .slice(0, 100);
+
+  return {
+    uniqueUsersLoggedIn: uniqueLoggedInIds.size,
+    totalLogins,
+    uniqueQuestionsVisitors: uniqueQuestionsIds.size,
+    totalQuestionsVisits,
+    uniqueElectionVisitors: uniqueElectionIds.size,
+    totalEvents: events.length,
+    studentStats,
+    recentEvents,
+  };
 }

@@ -1,5 +1,5 @@
 import { MotionConfig } from 'motion/react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminConsoleView } from './components/AdminConsoleView';
 import { GroupHubView } from './components/GroupHubView';
 import { LoginView } from './components/LoginView';
@@ -13,6 +13,7 @@ import {
   getSavedStudentId,
   savePracticeApi,
   saveStudentId,
+  trackActivityApi,
 } from './services/api';
 import type {
   PublicAppInfo,
@@ -34,6 +35,7 @@ export default function App() {
   const [workspace, setWorkspace] = useState<StudentWorkspace | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [activeRoute, setActiveRoute] = useState<ActiveRoute>('login');
+  const lastTrackedViewRef = useRef<string | null>(null);
 
   const refreshActiveWorkspace = useCallback(async () => {
     const pub = await fetchPublicInfo();
@@ -86,6 +88,25 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!workspace) {
+      lastTrackedViewRef.current = null;
+      return;
+    }
+    if (activeRoute !== 'practice' && activeRoute !== 'election') {
+      return;
+    }
+    const visitKey = `${workspace.student.studentId}:${activeRoute}`;
+    if (lastTrackedViewRef.current === visitKey) {
+      return;
+    }
+    lastTrackedViewRef.current = visitKey;
+    void trackActivityApi(
+      workspace.student.studentId,
+      activeRoute === 'election' ? 'election_visit' : 'questions_visit',
+    );
+  }, [workspace, activeRoute]);
+
   function handleLoginSuccess(nextWorkspace: StudentWorkspace) {
     saveStudentId(nextWorkspace.student.studentId);
     setWorkspace(nextWorkspace);
@@ -94,6 +115,7 @@ export default function App() {
 
   function handleSignOut() {
     clearStudentId();
+    lastTrackedViewRef.current = null;
     setWorkspace(null);
     setActiveRoute('login');
   }

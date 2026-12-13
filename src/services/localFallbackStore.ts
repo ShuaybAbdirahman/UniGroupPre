@@ -1,5 +1,7 @@
 import { createInitialState } from '../seed/initialState';
 import type {
+  ActivityAction,
+  ActivityEvent,
   AppState,
   AssignmentQuestion,
   CourseInfo,
@@ -52,6 +54,9 @@ function loadStaticBundle(): StaticBundle {
             });
           }
         }
+        if (!Array.isArray(parsed.state.activityLog)) {
+          parsed.state.activityLog = [];
+        }
         return {
           adminPin: parsed.adminPin || DEFAULT_ADMIN_PIN,
           state: parsed.state,
@@ -98,6 +103,30 @@ function buildWorkspace(state: AppState, student: Student): StudentWorkspace {
   };
 }
 
+function recordStaticActivity(
+  state: AppState,
+  student: Student,
+  action: ActivityAction,
+  detail?: string,
+): void {
+  if (!Array.isArray(state.activityLog)) {
+    state.activityLog = [];
+  }
+  const event: ActivityEvent = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    studentId: student.studentId,
+    fullName: student.fullName,
+    group: student.group,
+    action,
+    ...(detail ? { detail } : {}),
+    timestamp: new Date().toISOString(),
+  };
+  state.activityLog.push(event);
+  if (state.activityLog.length > 500) {
+    state.activityLog = state.activityLog.slice(-500);
+  }
+}
+
 export const localFallbackStore = {
   getPublicInfo(): PublicAppInfo {
     const bundle = loadStaticBundle();
@@ -120,6 +149,8 @@ export const localFallbackStore = {
     if (isGroupLocked(bundle.state.groups[student.group])) {
       throw new Error('Access is currently closed for your group.');
     }
+    recordStaticActivity(bundle.state, student, 'login', mode === 'name' ? 'Full Name' : 'Student ID');
+    saveStaticBundle(bundle);
     return {
       student,
       workspace: buildWorkspace(bundle.state, student),
@@ -174,6 +205,7 @@ export const localFallbackStore = {
       groupData.electionLocked = true;
     }
 
+    recordStaticActivity(bundle.state, voter, 'vote_cast', candidate.fullName);
     saveStaticBundle(bundle);
     return groupData;
   },
@@ -231,12 +263,23 @@ export const localFallbackStore = {
     };
 
     bundle.state.practiceProgress[student.studentId][questionId] = updated;
+    recordStaticActivity(bundle.state, student, 'practice_save', questionId);
     saveStaticBundle(bundle);
     return {
       studentId: student.studentId,
       questionId,
       practice: updated,
     };
+  },
+
+  trackActivity(studentIdRaw: string, action: ActivityAction, detail?: string): void {
+    if (action !== 'questions_visit' && action !== 'election_visit') return;
+    const bundle = loadStaticBundle();
+    const studentId = studentIdRaw.trim().toUpperCase();
+    const student = bundle.state.roster.find((s) => s.studentId.toUpperCase() === studentId);
+    if (!student || isGroupLocked(bundle.state.groups[student.group])) return;
+    recordStaticActivity(bundle.state, student, action, detail);
+    saveStaticBundle(bundle);
   },
 
   verifyAdminPin(pin: string): { verified: boolean; state: AppState } {
@@ -387,6 +430,14 @@ export const localFallbackStore = {
 
     saveStaticBundle(bundle);
     return { roster: bundle.state.roster, groups: bundle.state.groups };
+  },
+
+  clearActivity(pin: string): AppState {
+    const bundle = loadStaticBundle();
+    assertAdminPin(bundle, pin);
+    bundle.state.activityLog = [];
+    saveStaticBundle(bundle);
+    return bundle.state;
   },
 
   resetSeed(pin: string): AppState {

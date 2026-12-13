@@ -5,6 +5,8 @@ import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { createInitialState } from './src/seed/initialState.ts';
 import type {
+  ActivityAction,
+  ActivityEvent,
   AppState,
   AssignmentQuestion,
   GroupCode,
@@ -62,6 +64,9 @@ function loadStore(): PersistedBundle {
             });
           }
         }
+        if (!Array.isArray(parsed.state.activityLog)) {
+          parsed.state.activityLog = [];
+        }
         return {
           adminPin: parsed.adminPin || DEFAULT_ADMIN_PIN,
           state: parsed.state,
@@ -97,6 +102,32 @@ function requireAdminPin(req: express.Request, res: express.Response): boolean {
     return false;
   }
   return true;
+}
+
+const ALLOWED_CLIENT_ACTIONS: ActivityAction[] = ['questions_visit', 'election_visit'];
+
+function recordActivity(
+  state: AppState,
+  student: Student,
+  action: ActivityAction,
+  detail?: string,
+): void {
+  if (!Array.isArray(state.activityLog)) {
+    state.activityLog = [];
+  }
+  const event: ActivityEvent = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    studentId: student.studentId,
+    fullName: student.fullName,
+    group: student.group,
+    action,
+    ...(detail ? { detail } : {}),
+    timestamp: new Date().toISOString(),
+  };
+  state.activityLog.push(event);
+  if (state.activityLog.length > 500) {
+    state.activityLog = state.activityLog.slice(-500);
+  }
 }
 
 function buildStudentWorkspace(student: Student): StudentWorkspace {
@@ -155,6 +186,9 @@ async function startServer(): Promise<void> {
       });
       return;
     }
+
+    recordActivity(store.state, student, 'login', mode === 'name' ? 'Full Name' : 'Student ID');
+    saveStore(store);
 
     res.json({
       student,
@@ -226,6 +260,7 @@ async function startServer(): Promise<void> {
     if (candidateVotes >= AUTO_LEADER_VOTE_THRESHOLD) {
       groupData.electionLocked = true;
     }
+    recordActivity(store.state, voter, 'vote_cast', candidate.fullName);
     saveStore(store);
     res.json({ group: groupData });
   });
@@ -289,12 +324,35 @@ async function startServer(): Promise<void> {
     };
 
     store.state.practiceProgress[student.studentId][questionId] = updated;
+    recordActivity(store.state, student, 'practice_save', questionId);
     saveStore(store);
     res.json({
       studentId: student.studentId,
       questionId,
       practice: updated,
     });
+  });
+
+  // Record page visit activity (Questions or Leader Election)
+  app.post('/api/activity', (req, res) => {
+    const studentId = String(req.body?.studentId || '').trim().toUpperCase();
+    const action = req.body?.action as ActivityAction | undefined;
+    const detail = typeof req.body?.detail === 'string' ? req.body.detail.slice(0, 120) : undefined;
+
+    if (!action || !ALLOWED_CLIENT_ACTIONS.includes(action)) {
+      res.status(400).json({ error: 'Invalid activity action.' });
+      return;
+    }
+
+    const student = store.state.roster.find((s) => s.studentId.toUpperCase() === studentId);
+    if (!student || isGroupLocked(store.state.groups[student.group])) {
+      res.json({ ok: false });
+      return;
+    }
+
+    recordActivity(store.state, student, action, detail);
+    saveStore(store);
+    res.json({ ok: true });
   });
 
   // Verify Instructor PIN
@@ -460,6 +518,14 @@ async function startServer(): Promise<void> {
 
     saveStore(store);
     res.json({ roster: store.state.roster, groups: store.state.groups });
+  });
+
+  // Clear student activity log (PIN protected)
+  app.delete('/api/admin/activity', (req, res) => {
+    if (!requireAdminPin(req, res)) return;
+    store.state.activityLog = [];
+    saveStore(store);
+    res.json(store.state);
   });
 
   // Reset to initial class roster & assignment seed

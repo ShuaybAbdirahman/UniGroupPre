@@ -1,4 +1,5 @@
 import type {
+  ActivityAction,
   AppState,
   AssignmentQuestion,
   CourseInfo,
@@ -276,6 +277,40 @@ export async function updateRosterApi(
         body: JSON.stringify({ roster }),
       }),
     () => localFallbackStore.updateRoster(pin, roster),
+  );
+}
+
+export async function trackActivityApi(
+  studentId: string,
+  action: ActivityAction,
+  detail?: string,
+): Promise<void> {
+  try {
+    await withStaticFallback(
+      () =>
+        fetchJsonApi<{ ok: boolean }>('./api/activity', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ studentId, action, detail }),
+        }),
+      () => {
+        localFallbackStore.trackActivity(studentId, action, detail);
+        return { ok: true };
+      },
+    );
+  } catch {
+    // Telemetry should never interrupt student study flow
+  }
+}
+
+export async function clearAdminActivityApi(pin: string): Promise<AppState> {
+  return withStaticFallback(
+    () =>
+      fetchJsonApi<AppState>('./api/admin/activity', {
+        method: 'DELETE',
+        headers: { 'x-admin-pin': pin },
+      }),
+    () => localFallbackStore.clearActivity(pin),
   );
 }
 

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeActivityOverview,
   computeLeaderElection,
   computeReadinessProgress,
   exportRosterCsv,
@@ -12,7 +13,7 @@ import {
   parseRosterCsv,
   searchRosterSuggestions,
 } from './groupLogic';
-import type { AssignmentQuestion, Student } from '../types/unigroup';
+import type { ActivityEvent, AssignmentQuestion, GroupCode, GroupData, Student } from '../types/unigroup';
 
 const sampleRoster: Student[] = [
   { studentId: 'B00021236', fullName: 'Cabduqaadir Yaxye Cabdullaahi', group: 'A', batch: 'B11-A' },
@@ -173,5 +174,40 @@ test('computeLeaderElection automatically elects leader and locks voting at 6 vo
   assert.equal(at6.hasTie, false);
   assert.equal(at6.isLocked, true);
 });
+
+test('computeActivityOverview tallies unique users, questions visits, and sorts active students first', () => {
+  const groups = {
+    A: { code: 'A', questions: [], votes: { B00021236: 'B00021235' }, manualLeaderId: null, electionLocked: false, groupAccessLocked: false },
+    B: { code: 'B', questions: [], votes: {}, manualLeaderId: null, electionLocked: false, groupAccessLocked: true },
+  } as unknown as Record<GroupCode, GroupData>;
+
+  const events: ActivityEvent[] = [
+    { id: '1', studentId: 'B00021236', fullName: 'Cabduqaadir Yaxye Cabdullaahi', group: 'A', action: 'login', timestamp: '2026-12-13T10:00:00.000Z' },
+    { id: '2', studentId: 'B00021236', fullName: 'Cabduqaadir Yaxye Cabdullaahi', group: 'A', action: 'questions_visit', timestamp: '2026-12-13T10:01:00.000Z' },
+    { id: '3', studentId: 'B00021235', fullName: 'Sakariye Abukar Ciise', group: 'A', action: 'login', timestamp: '2026-12-13T10:05:00.000Z' },
+    { id: '4', studentId: 'B00021235', fullName: 'Sakariye Abukar Ciise', group: 'A', action: 'election_visit', timestamp: '2026-12-13T10:06:00.000Z' },
+    { id: '5', studentId: 'B00021236', fullName: 'Cabduqaadir Yaxye Cabdullaahi', group: 'A', action: 'questions_visit', timestamp: '2026-12-13T10:02:00.000Z' },
+  ];
+
+  const overview = computeActivityOverview(
+    sampleRoster,
+    groups,
+    { B00021236: { 'A-Q1': { draftAnswer: 'ans', selfEvalNote: '', checkedRubric: [true], isReady: true, updatedAt: '' } } },
+    events,
+  );
+
+  assert.equal(overview.uniqueUsersLoggedIn, 2);
+  assert.equal(overview.totalLogins, 2);
+  assert.equal(overview.uniqueQuestionsVisitors, 1);
+  assert.equal(overview.totalQuestionsVisits, 2);
+  assert.equal(overview.uniqueElectionVisitors, 1);
+  assert.equal(overview.totalEvents, 5);
+  assert.equal(overview.studentStats[0].student.studentId, 'B00021235');
+  assert.equal(overview.studentStats[1].student.studentId, 'B00021236');
+  assert.equal(overview.studentStats[1].readyCount, 1);
+  assert.equal(overview.studentStats[1].hasVoted, true);
+  assert.equal(overview.recentEvents[0].id, '4');
+});
+
 
 

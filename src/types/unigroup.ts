@@ -57,12 +57,53 @@ export interface StudentWorkspace {
   practiceMap: Record<string, QuestionPractice>;
 }
 
+export type ActivityAction =
+  | 'login'
+  | 'questions_visit'
+  | 'election_visit'
+  | 'vote_cast'
+  | 'practice_save';
+
+export interface ActivityEvent {
+  id: string;
+  studentId: string;
+  fullName: string;
+  group: GroupCode;
+  action: ActivityAction;
+  detail?: string;
+  timestamp: string;
+}
+
+export interface StudentActivityStats {
+  student: Student;
+  loginCount: number;
+  questionsVisits: number;
+  electionVisits: number;
+  practiceSaves: number;
+  hasVoted: boolean;
+  readyCount: number;
+  lastAction: ActivityAction | null;
+  lastActiveAt: string | null;
+}
+
+export interface ActivityOverview {
+  uniqueUsersLoggedIn: number;
+  totalLogins: number;
+  uniqueQuestionsVisitors: number;
+  totalQuestionsVisits: number;
+  uniqueElectionVisitors: number;
+  totalEvents: number;
+  studentStats: StudentActivityStats[];
+  recentEvents: ActivityEvent[];
+}
+
 export interface AppState {
   courseInfo: CourseInfo;
   deadlineIso: string;
   roster: Student[];
   groups: Record<GroupCode, GroupData>;
   practiceProgress: Record<string, Record<string, QuestionPractice>>; // studentId -> questionId -> practice
+  activityLog?: ActivityEvent[];
 }
 
 export interface CountdownParts {

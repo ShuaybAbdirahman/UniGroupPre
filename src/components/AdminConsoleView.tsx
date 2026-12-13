@@ -1,5 +1,7 @@
 import {
+  Activity,
   ArrowLeft,
+  BookOpenCheck,
   CalendarClock,
   CheckCircle2,
   Download,
@@ -7,13 +9,17 @@ import {
   KeyRound,
   Lock,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   Trash2,
   Unlock,
+  Users,
+  Vote,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import {
+  clearAdminActivityApi,
   clearAdminPin,
   fetchAdminStateApi,
   resetSeedApi,
@@ -24,6 +30,7 @@ import {
   verifyAdminPinApi,
 } from '../services/api';
 import type {
+  ActivityAction,
   AppState,
   AssignmentQuestion,
   GroupCode,
@@ -31,6 +38,7 @@ import type {
 } from '../types/unigroup';
 import { GROUP_CODES } from '../types/unigroup';
 import {
+  computeActivityOverview,
   computeLeaderElection,
   exportRosterCsv,
   parseRosterCsv,
@@ -41,7 +49,34 @@ interface AdminConsoleViewProps {
   onExitAdmin: () => void;
 }
 
-type AdminTab = 'deadline' | 'questions' | 'roster';
+type AdminTab = 'activity' | 'deadline' | 'questions' | 'roster';
+
+function formatActionLabel(action: ActivityAction): string {
+  switch (action) {
+    case 'login':
+      return 'Signed In';
+    case 'questions_visit':
+      return 'Opened Questions';
+    case 'election_visit':
+      return 'Opened Voting';
+    case 'vote_cast':
+      return 'Cast Vote';
+    case 'practice_save':
+      return 'Saved Practice';
+  }
+}
+
+function formatShortTime(iso: string | null): string {
+  if (!iso) return 'Never';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return 'Never';
+  return date.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 
 function toLocalDateTimeInput(isoString: string): string {
   const date = new Date(isoString);
@@ -66,7 +101,11 @@ export function AdminConsoleView({
   const [pinError, setPinError] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<AdminTab>('deadline');
+  const [activeTab, setActiveTab] = useState<AdminTab>('activity');
+  const [activityFilterGroup, setActivityFilterGroup] = useState<'ALL' | GroupCode>('A');
+  const [activityOnlyActive, setActivityOnlyActive] = useState(false);
+  const [confirmClearActivity, setConfirmClearActivity] = useState(false);
+  const [refreshingActivity, setRefreshingActivity] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -137,6 +176,29 @@ export function AdminConsoleView({
       );
     });
   }, [adminState, rosterFilterGroup, rosterSearch]);
+
+  const activityOverview = useMemo(() => {
+    if (!adminState) return null;
+    return computeActivityOverview(
+      adminState.roster,
+      adminState.groups,
+      adminState.practiceProgress,
+      adminState.activityLog,
+    );
+  }, [adminState]);
+
+  const filteredActivityStats = useMemo(() => {
+    if (!activityOverview) return [];
+    return activityOverview.studentStats.filter((item) => {
+      if (activityFilterGroup !== 'ALL' && item.student.group !== activityFilterGroup) {
+        return false;
+      }
+      if (activityOnlyActive && !item.lastActiveAt && !item.hasVoted && item.readyCount === 0) {
+        return false;
+      }
+      return true;
+    });
+  }, [activityOverview, activityFilterGroup, activityOnlyActive]);
 
   function notify(msg: string) {
     setErrorMessage(null);
@@ -342,6 +404,32 @@ export function AdminConsoleView({
     URL.revokeObjectURL(url);
   }
 
+  async function handleRefreshActivity() {
+    if (!adminPin) return;
+    setRefreshingActivity(true);
+    try {
+      const freshState = await fetchAdminStateApi(adminPin);
+      hydrateFormsFromState(freshState);
+      notify('Activity refreshed.');
+    } catch (err) {
+      notifyError(err);
+    } finally {
+      setRefreshingActivity(false);
+    }
+  }
+
+  async function handleClearActivity() {
+    if (!adminPin) return;
+    try {
+      const updated = await clearAdminActivityApi(adminPin);
+      hydrateFormsFromState(updated);
+      setConfirmClearActivity(false);
+      notify('Activity log cleared.');
+    } catch (err) {
+      notifyError(err);
+    }
+  }
+
   async function handleResetSeed() {
     if (!adminPin) return;
     try {
@@ -492,6 +580,7 @@ export function AdminConsoleView({
         className="flex flex-wrap sm:inline-flex items-center gap-1 p-1 bg-blue-100/80 border border-blue-200 rounded-xl"
       >
         {[
+          { id: 'activity' as AdminTab, label: 'Student Activity' },
           { id: 'deadline' as AdminTab, label: 'Deadline & Elections' },
           { id: 'questions' as AdminTab, label: 'Questions (A-H)' },
           { id: 'roster' as AdminTab, label: 'Roster & CSV' },
@@ -512,6 +601,253 @@ export function AdminConsoleView({
           </button>
         ))}
       </div>
+
+      {/* Tab 0: Student Activity Monitor */}
+      {activeTab === 'activity' && activityOverview && (
+        <div className="space-y-6">
+          {/* KPI Summary Row */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white border-2 border-blue-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-1">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-[#1D4ED8]">
+                <Users className="w-4 h-4 text-[#4189DD]" aria-hidden="true" />
+                <span>Users Logged In</span>
+              </div>
+              <div className="font-mono text-2xl sm:text-3xl font-extrabold text-slate-950 tabular-nums">
+                {activityOverview.uniqueUsersLoggedIn}
+              </div>
+              <div className="text-xs font-bold text-slate-600 tabular-nums">
+                {activityOverview.totalLogins} total logins
+              </div>
+            </div>
+
+            <div className="bg-white border-2 border-blue-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-1">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-[#1D4ED8]">
+                <BookOpenCheck className="w-4 h-4 text-[#4189DD]" aria-hidden="true" />
+                <span>Questions Visitors</span>
+              </div>
+              <div className="font-mono text-2xl sm:text-3xl font-extrabold text-slate-950 tabular-nums">
+                {activityOverview.uniqueQuestionsVisitors}
+              </div>
+              <div className="text-xs font-bold text-slate-600 tabular-nums">
+                {activityOverview.totalQuestionsVisits} page visits
+              </div>
+            </div>
+
+            <div className="bg-white border-2 border-blue-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-1">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-[#1D4ED8]">
+                <Vote className="w-4 h-4 text-[#4189DD]" aria-hidden="true" />
+                <span>Voting Visitors</span>
+              </div>
+              <div className="font-mono text-2xl sm:text-3xl font-extrabold text-slate-950 tabular-nums">
+                {activityOverview.uniqueElectionVisitors}
+              </div>
+              <div className="text-xs font-bold text-slate-600 tabular-nums">
+                {Object.keys(adminState.groups.A?.votes ?? {}).length} votes in Group A
+              </div>
+            </div>
+
+            <div className="bg-white border-2 border-blue-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-1">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-[#1D4ED8]">
+                <Activity className="w-4 h-4 text-[#4189DD]" aria-hidden="true" />
+                <span>Total Events</span>
+              </div>
+              <div className="font-mono text-2xl sm:text-3xl font-extrabold text-slate-950 tabular-nums">
+                {activityOverview.totalEvents}
+              </div>
+              <div className="text-xs font-bold text-slate-600">Tracked actions</div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Per-Student Participation Table */}
+            <div className="lg:col-span-8 bg-white border-2 border-blue-200 rounded-2xl p-5 sm:p-6 space-y-4 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="font-display text-lg font-extrabold text-slate-950">
+                  Student Activity ({filteredActivityStats.length})
+                </h2>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Filter activity by group"
+                    value={activityFilterGroup}
+                    onChange={(e) =>
+                      setActivityFilterGroup(e.target.value as 'ALL' | GroupCode)
+                    }
+                    className="px-3 py-1.5 text-xs font-bold bg-white border border-blue-200 rounded-lg min-h-[36px]"
+                  >
+                    <option value="ALL">All Groups (A-H)</option>
+                    {GROUP_CODES.map((c) => (
+                      <option key={c} value={c}>
+                        Group {c}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() => setActivityOnlyActive((prev) => !prev)}
+                    className={`px-3 py-1.5 text-xs font-extrabold rounded-lg min-h-[36px] ${
+                      activityOnlyActive
+                        ? 'bg-[#4189DD] text-white'
+                        : 'bg-blue-50 text-[#1D4ED8] hover:bg-blue-100'
+                    }`}
+                  >
+                    {activityOnlyActive ? 'Active Only' : 'Show Active Only'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleRefreshActivity}
+                    disabled={refreshingActivity}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold text-white bg-[#4189DD] hover:bg-blue-700 rounded-lg min-h-[36px]"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${refreshingActivity ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto border border-blue-200 rounded-xl">
+                <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                  <thead>
+                    <tr className="bg-blue-50 text-[#1D4ED8] font-extrabold border-b border-blue-200">
+                      <th className="py-2.5 px-3">Student</th>
+                      <th className="py-2.5 px-2 text-center">Grp</th>
+                      <th className="py-2.5 px-2 text-center">Logins</th>
+                      <th className="py-2.5 px-2 text-center">Questions</th>
+                      <th className="py-2.5 px-2 text-center">Voting</th>
+                      <th className="py-2.5 px-2 text-center">Ready</th>
+                      <th className="py-2.5 px-3 text-right">Last Seen</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-blue-100">
+                    {filteredActivityStats.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-6 text-center text-sm font-semibold text-slate-500">
+                          No student activity recorded yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredActivityStats.map((item) => {
+                        const isActive = Boolean(item.lastActiveAt);
+                        return (
+                          <tr
+                            key={item.student.studentId}
+                            className={isActive ? 'bg-blue-50/30 font-semibold' : 'text-slate-500'}
+                          >
+                            <td className="py-2.5 px-3">
+                              <div className="font-extrabold text-slate-950">
+                                {item.student.fullName}
+                              </div>
+                              <div className="font-mono text-xs font-bold text-[#1D4ED8] tabular-nums">
+                                {item.student.studentId}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-2 text-center font-extrabold text-slate-800">
+                              {item.student.group}
+                            </td>
+                            <td className="py-2.5 px-2 text-center font-mono font-bold tabular-nums text-slate-900">
+                              {item.loginCount}
+                            </td>
+                            <td className="py-2.5 px-2 text-center font-mono font-bold tabular-nums text-slate-900">
+                              {item.questionsVisits}
+                            </td>
+                            <td className="py-2.5 px-2 text-center font-mono font-bold tabular-nums text-slate-900">
+                              {item.hasVoted ? (
+                                <span className="inline-block px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-xs font-extrabold">
+                                  Voted
+                                </span>
+                              ) : (
+                                item.electionVisits
+                              )}
+                            </td>
+                            <td className="py-2.5 px-2 text-center font-mono font-bold tabular-nums text-slate-900">
+                              {item.readyCount}/4
+                            </td>
+                            <td className="py-2.5 px-3 text-right text-xs font-bold text-slate-700 whitespace-nowrap">
+                              {formatShortTime(item.lastActiveAt)}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Recent Events Feed */}
+            <div className="lg:col-span-4 bg-white border-2 border-blue-200 rounded-2xl p-5 sm:p-6 space-y-4 shadow-xs">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-lg font-extrabold text-slate-950">
+                  Recent Activity
+                </h2>
+
+                {activityOverview.recentEvents.length > 0 &&
+                  (confirmClearActivity ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleClearActivity}
+                        className="px-2.5 py-1 text-xs font-extrabold text-white bg-[#DC2626] rounded-lg"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearActivity(false)}
+                        className="px-2.5 py-1 text-xs font-bold text-slate-700 bg-slate-100 rounded-lg"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearActivity(true)}
+                      className="px-2.5 py-1 text-xs font-extrabold text-[#DC2626] bg-red-50 hover:bg-red-100 rounded-lg"
+                    >
+                      Clear Log
+                    </button>
+                  ))}
+              </div>
+
+              <div className="divide-y divide-blue-100 max-h-[440px] overflow-y-auto">
+                {activityOverview.recentEvents.length === 0 ? (
+                  <p className="py-6 text-center text-sm font-semibold text-slate-500">
+                    No activity recorded yet.
+                  </p>
+                ) : (
+                  activityOverview.recentEvents.map((event) => (
+                    <div key={event.id} className="py-2.5 space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs sm:text-sm font-extrabold text-slate-950 truncate">
+                          {event.fullName}
+                        </span>
+                        <span className="font-mono text-[11px] font-bold text-[#1D4ED8] shrink-0">
+                          {event.studentId}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                        <span className="text-[#1D4ED8]">
+                          {formatActionLabel(event.action)}
+                          {event.detail ? ` (${event.detail})` : ''}
+                        </span>
+                        <span className="text-slate-500 shrink-0">
+                          {formatShortTime(event.timestamp)}
+                        </span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Tab 1 */}
       {activeTab === 'deadline' && (
