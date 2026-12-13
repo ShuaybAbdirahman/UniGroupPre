@@ -1,0 +1,42 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Space Grotesk", "Inter", system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    font-weight: 600;
+    background-color: #eff6ff;
+    color: #0f172a;
+    word-spacing: 0.02em;
+    letter-spacing: 0;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+    font-weight: 700;
+    word-spacing: 0.03em;
+    letter-spacing: -0.01em;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.somalia-hero-surface {
+  background: linear-gradient(135deg, #2575d6 0%, #4189dd 55%, #5ba4ef 100%);
+}
+
+.somalia-canvas-backdrop {
+  background-image:
+    radial-gradient(at 0% 0%, rgba(65, 137, 221, 0.14) 0px, transparent 50%),
+    radial-gradient(at 100% 8%, rgba(250, 204, 21, 0.10) 0px, transparent 42%),
+    radial-gradient(at 50% 100%, rgba(220, 38, 38, 0.05) 0px, transparent 45%);
+}

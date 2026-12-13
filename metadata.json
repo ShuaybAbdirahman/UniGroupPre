@@ -1,0 +1,6 @@
+{
+  "name": "UniGroup Prep",
+  "description": "University study and group assignment workspace for managing class rosters, electing group leaders, and self-testing assignment questions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

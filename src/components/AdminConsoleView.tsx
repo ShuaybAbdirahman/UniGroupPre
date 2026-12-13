@@ -1,0 +1,1055 @@
+import {
+  ArrowLeft,
+  CalendarClock,
+  CheckCircle2,
+  Download,
+  FileUp,
+  KeyRound,
+  Lock,
+  Plus,
+  RotateCcw,
+  Save,
+  Trash2,
+  Unlock,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  clearAdminPin,
+  fetchAdminStateApi,
+  resetSeedApi,
+  updateAdminSettingsApi,
+  updateGroupLeaderApi,
+  updateGroupQuestionsApi,
+  updateRosterApi,
+  verifyAdminPinApi,
+} from '../services/api';
+import type {
+  AppState,
+  AssignmentQuestion,
+  GroupCode,
+  Student,
+} from '../types/unigroup';
+import { GROUP_CODES } from '../types/unigroup';
+import {
+  computeLeaderElection,
+  exportRosterCsv,
+  parseRosterCsv,
+} from '../utils/groupLogic';
+
+interface AdminConsoleViewProps {
+  onWorkspaceRefresh: () => Promise<void>;
+  onExitAdmin: () => void;
+}
+
+type AdminTab = 'deadline' | 'questions' | 'roster';
+
+function toLocalDateTimeInput(isoString: string): string {
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
+    date.getDate(),
+  )}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function AdminConsoleView({
+  onWorkspaceRefresh,
+  onExitAdmin,
+}: AdminConsoleViewProps) {
+  const [adminPin, setAdminPin] = useState<string | null>(null);
+  const [adminState, setAdminState] = useState<AppState | null>(null);
+  const [loadingAdminState, setLoadingAdminState] = useState(false);
+
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [verifying, setVerifying] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<AdminTab>('deadline');
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const [courseTitle, setCourseTitle] = useState('');
+  const [assignmentTitle, setAssignmentTitle] = useState('');
+  const [instructions, setInstructions] = useState('');
+  const [deadlineLocal, setDeadlineLocal] = useState('');
+  const [newPin, setNewPin] = useState('');
+
+  const [selectedQuestionGroup, setSelectedQuestionGroup] = useState<GroupCode>('A');
+  const [editingQuestions, setEditingQuestions] = useState<AssignmentQuestion[]>([]);
+
+  const [rosterFilterGroup, setRosterFilterGroup] = useState<'ALL' | GroupCode>('ALL');
+  const [rosterSearch, setRosterSearch] = useState('');
+  const [newStudentId, setNewStudentId] = useState('');
+  const [newStudentName, setNewStudentName] = useState('');
+  const [newStudentGroup, setNewStudentGroup] = useState<GroupCode>('A');
+  const [newStudentBatch, setNewStudentBatch] = useState('B11-A');
+  const [csvText, setCsvText] = useState('');
+  const [confirmReset, setConfirmReset] = useState(false);
+
+  function hydrateFormsFromState(next: AppState) {
+    setAdminState(next);
+    setCourseTitle(next.courseInfo.title);
+    setAssignmentTitle(next.courseInfo.assignmentTitle);
+    setInstructions(next.courseInfo.instructions);
+    setDeadlineLocal(toLocalDateTimeInput(next.deadlineIso));
+    setEditingQuestions(
+      next.groups[selectedQuestionGroup].questions.map((q) => ({ ...q })),
+    );
+  }
+
+  useEffect(() => {
+    clearAdminPin();
+    return () => {
+      clearAdminPin();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!adminPin) return;
+    setLoadingAdminState(true);
+    fetchAdminStateApi(adminPin)
+      .then((state) => {
+        hydrateFormsFromState(state);
+      })
+      .catch(() => {
+        clearAdminPin();
+        setAdminPin(null);
+      })
+      .finally(() => {
+        setLoadingAdminState(false);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminPin]);
+
+  const filteredRoster = useMemo(() => {
+    if (!adminState) return [];
+    const q = rosterSearch.trim().toLowerCase();
+    return adminState.roster.filter((s) => {
+      if (rosterFilterGroup !== 'ALL' && s.group !== rosterFilterGroup) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        s.studentId.toLowerCase().includes(q) ||
+        s.fullName.toLowerCase().includes(q)
+      );
+    });
+  }, [adminState, rosterFilterGroup, rosterSearch]);
+
+  function notify(msg: string) {
+    setErrorMessage(null);
+    setStatusMessage(msg);
+    window.setTimeout(() => setStatusMessage(null), 3500);
+  }
+
+  function notifyError(err: unknown) {
+    setStatusMessage(null);
+    setErrorMessage(err instanceof Error ? err.message : 'Operation failed.');
+  }
+
+  async function handleUnlock(e: React.FormEvent) {
+    e.preventDefault();
+    setPinError(null);
+    setVerifying(true);
+    try {
+      const res = await verifyAdminPinApi(pinInput.trim());
+      if (res.verified) {
+        setAdminPin(pinInput.trim());
+        hydrateFormsFromState(res.state);
+        setPinInput('');
+      }
+    } catch (err) {
+      setPinError(err instanceof Error ? err.message : 'Incorrect PIN.');
+    } finally {
+      setVerifying(false);
+    }
+  }
+
+  function handleSelectQuestionGroup(code: GroupCode) {
+    setSelectedQuestionGroup(code);
+    if (adminState) {
+      setEditingQuestions(adminState.groups[code].questions.map((q) => ({ ...q })));
+    }
+  }
+
+  async function handleSaveSettings(e: React.FormEvent) {
+    e.preventDefault();
+    if (!adminPin || !adminState) return;
+    try {
+      const isoDeadline = deadlineLocal
+        ? new Date(deadlineLocal).toISOString()
+        : adminState.deadlineIso;
+      const updated = await updateAdminSettingsApi(adminPin, {
+        deadlineIso: isoDeadline,
+        courseInfo: {
+          title: courseTitle,
+          assignmentTitle,
+          instructions,
+        },
+        ...(newPin.trim().length >= 4 ? { newPin: newPin.trim() } : {}),
+      });
+      if (newPin.trim().length >= 4) {
+        setAdminPin(newPin.trim());
+        setNewPin('');
+      }
+      hydrateFormsFromState(updated);
+      await onWorkspaceRefresh();
+      notify('Settings saved.');
+    } catch (err) {
+      notifyError(err);
+    }
+  }
+
+  async function handleSaveQuestions(e: React.FormEvent) {
+    e.preventDefault();
+    if (!adminPin || !adminState) return;
+    try {
+      const updatedGroup = await updateGroupQuestionsApi(
+        adminPin,
+        selectedQuestionGroup,
+        editingQuestions,
+      );
+      setAdminState({
+        ...adminState,
+        groups: {
+          ...adminState.groups,
+          [selectedQuestionGroup]: updatedGroup,
+        },
+      });
+      await onWorkspaceRefresh();
+      notify(`Saved Group ${selectedQuestionGroup} questions.`);
+    } catch (err) {
+      notifyError(err);
+    }
+  }
+
+  async function handleLeaderControl(
+    group: GroupCode,
+    payload: {
+      manualLeaderId?: string | null;
+      electionLocked?: boolean;
+      groupAccessLocked?: boolean;
+      resetVotes?: boolean;
+    },
+  ) {
+    if (!adminPin || !adminState) return;
+    try {
+      const updatedGroup = await updateGroupLeaderApi(adminPin, group, payload);
+      setAdminState({
+        ...adminState,
+        groups: {
+          ...adminState.groups,
+          [group]: updatedGroup,
+        },
+      });
+      await onWorkspaceRefresh();
+      notify(`Updated Group ${group}.`);
+    } catch (err) {
+      notifyError(err);
+    }
+  }
+
+  async function handleAddStudent(e: React.FormEvent) {
+    e.preventDefault();
+    if (!adminPin || !adminState) return;
+    const studentId = newStudentId.trim().toUpperCase();
+    const fullName = newStudentName.trim().replace(/\s+/g, ' ');
+    if (!studentId || !fullName) {
+      notifyError(new Error('Student ID and Full Name are required.'));
+      return;
+    }
+    const nextRoster: Student[] = [
+      ...adminState.roster,
+      {
+        studentId,
+        fullName,
+        group: newStudentGroup,
+        batch: newStudentBatch.trim() || 'B11-A',
+      },
+    ];
+    try {
+      const res = await updateRosterApi(adminPin, nextRoster);
+      setAdminState({ ...adminState, roster: res.roster, groups: res.groups });
+      setNewStudentId('');
+      setNewStudentName('');
+      await onWorkspaceRefresh();
+      notify(`Added ${fullName}.`);
+    } catch (err) {
+      notifyError(err);
+    }
+  }
+
+  async function handleDeleteStudent(studentId: string) {
+    if (!adminPin || !adminState) return;
+    const nextRoster = adminState.roster.filter((s) => s.studentId !== studentId);
+    try {
+      const res = await updateRosterApi(adminPin, nextRoster);
+      setAdminState({ ...adminState, roster: res.roster, groups: res.groups });
+      await onWorkspaceRefresh();
+      notify(`Removed ${studentId}.`);
+    } catch (err) {
+      notifyError(err);
+    }
+  }
+
+  async function handleApplyCsv() {
+    if (!adminPin || !adminState) return;
+    const parsed = parseRosterCsv(csvText);
+    if (parsed.errors.length > 0) {
+      notifyError(new Error(parsed.errors.slice(0, 3).join(' ')));
+      return;
+    }
+    if (parsed.students.length === 0) {
+      notifyError(new Error('No valid student rows found.'));
+      return;
+    }
+    try {
+      const res = await updateRosterApi(adminPin, parsed.students);
+      setAdminState({ ...adminState, roster: res.roster, groups: res.groups });
+      setCsvText('');
+      await onWorkspaceRefresh();
+      notify(`Imported ${res.roster.length} students.`);
+    } catch (err) {
+      notifyError(err);
+    }
+  }
+
+  function handleCsvFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setCsvText(reader.result);
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  function handleExportCsv() {
+    if (!adminState) return;
+    const csv = exportRosterCsv(adminState.roster);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'unigroup-class-roster.csv';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleResetSeed() {
+    if (!adminPin) return;
+    try {
+      const resetState = await resetSeedApi(adminPin);
+      hydrateFormsFromState(resetState);
+      setConfirmReset(false);
+      await onWorkspaceRefresh();
+      notify('Default class data restored.');
+    } catch (err) {
+      notifyError(err);
+    }
+  }
+
+  if (!adminPin) {
+    return (
+      <main className="max-w-md mx-auto px-4 py-14">
+        <div className="bg-white border-2 border-blue-200 rounded-2xl p-6 sm:p-8 space-y-5 shadow-sm">
+          <button
+            type="button"
+            onClick={onExitAdmin}
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1D4ED8] hover:text-blue-800"
+          >
+            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+            <span>Back</span>
+          </button>
+
+          <div className="flex items-center gap-2">
+            <KeyRound className="w-5 h-5 text-[#DC2626]" aria-hidden="true" />
+            <h1 className="font-display text-2xl font-bold text-slate-950">
+              Admin Login
+            </h1>
+          </div>
+
+          <form onSubmit={handleUnlock} className="space-y-4">
+            <div>
+              <label
+                htmlFor="admin-pin-input"
+                className="block text-xs font-bold text-slate-700 mb-1.5"
+              >
+                Admin PIN
+              </label>
+              <input
+                id="admin-pin-input"
+                type="password"
+                value={pinInput}
+                onChange={(e) => setPinInput(e.target.value)}
+                placeholder="PIN"
+                className="w-full px-3.5 py-2.5 text-sm bg-blue-50/40 border-2 border-blue-200 rounded-xl focus:bg-white focus:outline-none focus:border-[#4189DD] min-h-[44px]"
+              />
+            </div>
+
+            {pinError && (
+              <div
+                role="alert"
+                className="text-sm font-semibold text-white bg-[#DC2626] rounded-xl px-3.5 py-2.5"
+              >
+                {pinError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={verifying}
+              className="w-full px-4 py-3 text-sm font-bold text-white bg-[#4189DD] hover:bg-blue-700 rounded-xl transition-colors min-h-[44px]"
+            >
+              {verifying ? 'Checking...' : 'Unlock'}
+            </button>
+          </form>
+        </div>
+      </main>
+    );
+  }
+
+  if (loadingAdminState || !adminState) {
+    return (
+      <main className="max-w-7xl mx-auto px-4 py-16 text-center text-sm font-semibold text-[#1D4ED8]">
+        Loading...
+      </main>
+    );
+  }
+
+  return (
+    <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+      <div className="somalia-hero-surface rounded-2xl p-6 text-white flex flex-wrap items-center justify-between gap-4 shadow-sm">
+        <div>
+          <div className="flex items-center gap-3 text-xs font-bold text-blue-100">
+            <span>Admin Console</span>
+            <span className="tabular-nums text-yellow-300">
+              {adminState.roster.length} Students
+            </span>
+            <span>Groups A-H</span>
+          </div>
+          <h1 className="font-display text-2xl font-bold text-white mt-1">
+            Roster, Questions & Deadline
+          </h1>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              clearAdminPin();
+              setAdminPin(null);
+              setAdminState(null);
+            }}
+            className="px-3.5 py-2 text-xs font-bold text-white bg-[#DC2626] hover:bg-red-700 rounded-xl transition-colors whitespace-nowrap min-h-[40px]"
+          >
+            Lock
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              clearAdminPin();
+              setAdminPin(null);
+              setAdminState(null);
+              onExitAdmin();
+            }}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-slate-950 bg-yellow-300 hover:bg-yellow-200 rounded-xl transition-colors whitespace-nowrap min-h-[40px]"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Exit</span>
+          </button>
+        </div>
+      </div>
+
+      {statusMessage && (
+        <div
+          role="status"
+          className="flex items-center gap-2 text-sm font-bold text-emerald-800 bg-emerald-50 border border-emerald-300 rounded-xl px-4 py-3"
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>{statusMessage}</span>
+        </div>
+      )}
+      {errorMessage && (
+        <div
+          role="alert"
+          className="text-sm font-bold text-white bg-[#DC2626] rounded-xl px-4 py-3"
+        >
+          {errorMessage}
+        </div>
+      )}
+
+      {/* Admin Tabs */}
+      <div
+        role="tablist"
+        aria-label="Admin sections"
+        className="flex flex-wrap sm:inline-flex items-center gap-1 p-1 bg-blue-100/80 border border-blue-200 rounded-xl"
+      >
+        {[
+          { id: 'deadline' as AdminTab, label: 'Deadline & Elections' },
+          { id: 'questions' as AdminTab, label: 'Questions (A-H)' },
+          { id: 'roster' as AdminTab, label: 'Roster & CSV' },
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            onClick={() => setActiveTab(tab.id)}
+            className={`px-4 py-2 text-xs sm:text-sm font-bold rounded-lg transition-colors whitespace-nowrap min-h-[40px] ${
+              activeTab === tab.id
+                ? 'bg-[#4189DD] text-white shadow-xs'
+                : 'text-slate-700 hover:text-[#1D4ED8]'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Tab 1 */}
+      {activeTab === 'deadline' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <form
+            onSubmit={handleSaveSettings}
+            className="lg:col-span-5 bg-white border-2 border-blue-200 rounded-2xl p-5 sm:p-6 space-y-4 shadow-xs"
+          >
+            <div className="flex items-center gap-2 text-sm font-bold text-slate-950">
+              <CalendarClock className="w-4 h-4 text-[#4189DD]" aria-hidden="true" />
+              <h2>Target Date & Settings</h2>
+            </div>
+
+            <div>
+              <label
+                htmlFor="admin-deadline-input"
+                className="block text-xs font-bold text-slate-700 mb-1.5"
+              >
+                Target Date
+              </label>
+              <input
+                id="admin-deadline-input"
+                type="datetime-local"
+                value={deadlineLocal}
+                onChange={(e) => setDeadlineLocal(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-white border border-blue-200 rounded-xl min-h-[40px]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="admin-course-title"
+                className="block text-xs font-bold text-slate-700 mb-1.5"
+              >
+                Course Title
+              </label>
+              <input
+                id="admin-course-title"
+                type="text"
+                value={courseTitle}
+                onChange={(e) => setCourseTitle(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-white border border-blue-200 rounded-xl min-h-[40px]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="admin-assignment-title"
+                className="block text-xs font-bold text-slate-700 mb-1.5"
+              >
+                Assignment Title
+              </label>
+              <input
+                id="admin-assignment-title"
+                type="text"
+                value={assignmentTitle}
+                onChange={(e) => setAssignmentTitle(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-white border border-blue-200 rounded-xl min-h-[40px]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="admin-instructions"
+                className="block text-xs font-bold text-slate-700 mb-1.5"
+              >
+                Instructions
+              </label>
+              <textarea
+                id="admin-instructions"
+                rows={3}
+                value={instructions}
+                onChange={(e) => setInstructions(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-white border border-blue-200 rounded-xl"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="admin-new-pin"
+                className="block text-xs font-bold text-slate-700 mb-1.5"
+              >
+                New Admin PIN
+              </label>
+              <input
+                id="admin-new-pin"
+                type="password"
+                value={newPin}
+                onChange={(e) => setNewPin(e.target.value)}
+                placeholder="Optional (min 4 chars)"
+                className="w-full px-3 py-2 text-sm bg-white border border-blue-200 rounded-xl min-h-[40px]"
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-bold text-white bg-[#4189DD] hover:bg-blue-700 rounded-xl transition-colors min-h-[44px]"
+            >
+              <Save className="w-4 h-4" aria-hidden="true" />
+              <span>Save Settings</span>
+            </button>
+          </form>
+
+          <div className="lg:col-span-7 bg-white border-2 border-blue-200 rounded-2xl p-5 sm:p-6 space-y-4 shadow-xs">
+            <h2 className="font-display text-base font-bold text-slate-950">
+              Group Leader Controls (A-H)
+            </h2>
+
+            <div className="divide-y divide-blue-100">
+              {GROUP_CODES.map((code) => {
+                const members = adminState.roster.filter((s) => s.group === code);
+                const groupData = adminState.groups[code];
+                const summary = computeLeaderElection(
+                  members,
+                  groupData.votes,
+                  groupData.manualLeaderId,
+                  adminState.deadlineIso,
+                  groupData.electionLocked,
+                );
+
+                const accessLocked = Boolean(groupData.groupAccessLocked);
+
+                return (
+                  <div
+                    key={code}
+                    className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-sm font-extrabold text-slate-950">
+                        <span>Group {code}</span>
+                        <span
+                          className={`text-xs font-extrabold px-2 py-0.5 rounded-md ${
+                            accessLocked
+                              ? 'bg-red-100 text-[#DC2626]'
+                              : 'bg-emerald-100 text-emerald-800'
+                          }`}
+                        >
+                          {accessLocked ? 'Group Locked' : 'Active'}
+                        </span>
+                        <span className="text-xs font-mono font-bold text-[#1D4ED8] tabular-nums">
+                          {summary.totalVotesCast}/{summary.totalMembers}
+                        </span>
+                        {groupData.electionLocked && (
+                          <span className="text-xs font-bold text-[#DC2626]">
+                            Vote Locked
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs font-semibold text-slate-700">
+                        Leader:{' '}
+                        <span className="font-extrabold text-slate-950">
+                          {summary.leader ? summary.leader.fullName : 'None'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleLeaderControl(code, {
+                            groupAccessLocked: !accessLocked,
+                          })
+                        }
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-extrabold rounded-lg min-h-[36px] ${
+                          accessLocked
+                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                            : 'bg-red-100 hover:bg-red-200 text-[#DC2626]'
+                        }`}
+                      >
+                        {accessLocked ? (
+                          <>
+                            <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Activate Group</span>
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Lock Group</span>
+                          </>
+                        )}
+                      </button>
+
+                      <select
+                        aria-label={`Assign leader for Group ${code}`}
+                        value={groupData.manualLeaderId ?? ''}
+                        onChange={(e) =>
+                          handleLeaderControl(code, {
+                            manualLeaderId: e.target.value || null,
+                          })
+                        }
+                        className="px-2.5 py-1.5 text-xs font-bold bg-white border border-blue-200 rounded-lg max-w-[180px] min-h-[36px]"
+                      >
+                        <option value="">Auto (Votes)</option>
+                        {members.map((m) => (
+                          <option key={m.studentId} value={m.studentId}>
+                            {m.fullName}
+                          </option>
+                        ))}
+                      </select>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleLeaderControl(code, {
+                            electionLocked: !groupData.electionLocked,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-extrabold bg-blue-50 hover:bg-blue-100 text-[#1D4ED8] rounded-lg min-h-[36px]"
+                      >
+                        {groupData.electionLocked ? (
+                          <>
+                            <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Unlock Vote</span>
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Lock Vote</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleLeaderControl(code, { resetVotes: true })}
+                        className="px-2.5 py-1.5 text-xs font-extrabold text-white bg-[#DC2626] hover:bg-red-700 rounded-lg min-h-[36px]"
+                      >
+                        Reset
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 2 */}
+      {activeTab === 'questions' && (
+        <div className="bg-white border-2 border-blue-200 rounded-2xl p-5 sm:p-6 space-y-5 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-display text-lg font-bold text-slate-950">
+              Group {selectedQuestionGroup} Questions
+            </h2>
+
+            <div
+              role="tablist"
+              aria-label="Select group to edit questions"
+              className="flex flex-wrap gap-1 p-1 bg-blue-50 rounded-xl"
+            >
+              {GROUP_CODES.map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedQuestionGroup === code}
+                  onClick={() => handleSelectQuestionGroup(code)}
+                  className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors ${
+                    selectedQuestionGroup === code
+                      ? 'bg-[#4189DD] text-white shadow-xs'
+                      : 'text-slate-700 hover:text-[#1D4ED8]'
+                  }`}
+                >
+                  {code}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveQuestions} className="space-y-4">
+            {editingQuestions.map((q, idx) => (
+              <div
+                key={q.id}
+                className="bg-blue-50/50 border border-blue-100 rounded-xl p-4 space-y-3"
+              >
+                <div className="font-mono text-xs font-bold text-[#1D4ED8]">
+                  Question {idx + 1}
+                </div>
+
+                <input
+                  id={`q-prompt-${idx}`}
+                  aria-label={`Question ${idx + 1} Prompt`}
+                  type="text"
+                  value={q.prompt}
+                  onChange={(e) => {
+                    const next = [...editingQuestions];
+                    next[idx] = { ...q, prompt: e.target.value };
+                    setEditingQuestions(next);
+                  }}
+                  className="w-full px-3 py-2 text-sm font-bold bg-white border border-blue-200 rounded-lg min-h-[40px]"
+                />
+
+                <textarea
+                  id={`q-model-${idx}`}
+                  aria-label={`Question ${idx + 1} Verified Answer`}
+                  rows={4}
+                  placeholder="Verified Answer (optional)"
+                  value={q.modelAnswer ?? ''}
+                  onChange={(e) => {
+                    const next = [...editingQuestions];
+                    next[idx] = { ...q, modelAnswer: e.target.value };
+                    setEditingQuestions(next);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-semibold bg-white border border-blue-200 rounded-lg"
+                />
+
+                <textarea
+                  id={`q-checks-${idx}`}
+                  aria-label={`Question ${idx + 1} Checklist`}
+                  rows={2}
+                  value={q.checklistItems.join('\n')}
+                  onChange={(e) => {
+                    const next = [...editingQuestions];
+                    next[idx] = {
+                      ...q,
+                      checklistItems: e.target.value.split('\n'),
+                    };
+                    setEditingQuestions(next);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-semibold bg-white border border-blue-200 rounded-lg"
+                />
+              </div>
+            ))}
+
+            <button
+              type="submit"
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold text-white bg-[#4189DD] hover:bg-blue-700 rounded-xl transition-colors min-h-[44px]"
+            >
+              <Save className="w-4 h-4" aria-hidden="true" />
+              <span>Save Group {selectedQuestionGroup}</span>
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Tab 3 */}
+      {activeTab === 'roster' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-7 bg-white border-2 border-blue-200 rounded-2xl p-5 sm:p-6 space-y-5 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="font-display text-lg font-bold text-slate-950">
+                Roster ({adminState.roster.length})
+              </h2>
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-[#4189DD] hover:bg-blue-700 rounded-xl transition-colors min-h-[38px]"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Export CSV</span>
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleAddStudent}
+              className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 bg-blue-50/60 rounded-xl p-3.5"
+            >
+              <input
+                type="text"
+                aria-label="New Student ID"
+                placeholder="Student ID"
+                value={newStudentId}
+                onChange={(e) => setNewStudentId(e.target.value)}
+                className="sm:col-span-3 px-3 py-2 text-xs bg-white border border-blue-200 rounded-lg min-h-[38px]"
+              />
+              <input
+                type="text"
+                aria-label="New Student Full Name"
+                placeholder="Full Name"
+                value={newStudentName}
+                onChange={(e) => setNewStudentName(e.target.value)}
+                className="sm:col-span-4 px-3 py-2 text-xs bg-white border border-blue-200 rounded-lg min-h-[38px]"
+              />
+              <select
+                aria-label="New Student Group"
+                value={newStudentGroup}
+                onChange={(e) => setNewStudentGroup(e.target.value as GroupCode)}
+                className="sm:col-span-2 px-2.5 py-2 text-xs bg-white border border-blue-200 rounded-lg min-h-[38px]"
+              >
+                {GROUP_CODES.map((c) => (
+                  <option key={c} value={c}>
+                    Group {c}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                aria-label="New Student Batch"
+                placeholder="Batch"
+                value={newStudentBatch}
+                onChange={(e) => setNewStudentBatch(e.target.value)}
+                className="sm:col-span-1 px-2 py-2 text-xs bg-white border border-blue-200 rounded-lg min-h-[38px]"
+              />
+              <button
+                type="submit"
+                className="sm:col-span-2 inline-flex items-center justify-center gap-1 px-3 py-2 text-xs font-bold text-white bg-[#4189DD] hover:bg-blue-700 rounded-lg min-h-[38px]"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Add</span>
+              </button>
+            </form>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <input
+                type="text"
+                aria-label="Search roster"
+                placeholder="Search ID or Name..."
+                value={rosterSearch}
+                onChange={(e) => setRosterSearch(e.target.value)}
+                className="flex-1 min-w-[180px] px-3 py-2 text-xs bg-white border border-blue-200 rounded-lg min-h-[38px]"
+              />
+              <select
+                aria-label="Filter roster by group"
+                value={rosterFilterGroup}
+                onChange={(e) =>
+                  setRosterFilterGroup(e.target.value as 'ALL' | GroupCode)
+                }
+                className="px-3 py-2 text-xs bg-white border border-blue-200 rounded-lg min-h-[38px]"
+              >
+                <option value="ALL">All Groups (A-H)</option>
+                {GROUP_CODES.map((c) => (
+                  <option key={c} value={c}>
+                    Group {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="divide-y divide-blue-100 max-h-[420px] overflow-y-auto border border-blue-200 rounded-xl">
+              {filteredRoster.length === 0 ? (
+                <div className="p-6 text-center text-sm text-slate-500">
+                  No students found.
+                </div>
+              ) : (
+                filteredRoster.map((student) => (
+                  <div
+                    key={student.studentId}
+                    className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs hover:bg-blue-50/40"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="font-mono font-bold text-[#1D4ED8] tabular-nums shrink-0">
+                        {student.studentId}
+                      </span>
+                      <span className="font-semibold text-slate-950 truncate">
+                        {student.fullName}
+                      </span>
+                      <span className="text-slate-600 shrink-0">
+                        Group {student.group}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteStudent(student.studentId)}
+                      aria-label={`Remove ${student.fullName}`}
+                      className="p-1.5 text-slate-400 hover:text-[#DC2626] rounded transition-colors shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div className="lg:col-span-5 space-y-6">
+            <div className="bg-white border-2 border-blue-200 rounded-2xl p-5 sm:p-6 space-y-4 shadow-xs">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-950">
+                <FileUp className="w-4 h-4 text-[#4189DD]" aria-hidden="true" />
+                <h2>CSV Import</h2>
+              </div>
+
+              <input
+                id="csv-file-upload"
+                aria-label="Upload CSV File"
+                type="file"
+                accept=".csv,.txt"
+                onChange={handleCsvFileUpload}
+                className="block w-full text-xs text-slate-700 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-blue-50 file:text-[#1D4ED8] hover:file:bg-blue-100"
+              />
+
+              <textarea
+                id="csv-paste-area"
+                aria-label="CSV Rows"
+                rows={5}
+                value={csvText}
+                onChange={(e) => setCsvText(e.target.value)}
+                placeholder="studentId,fullName,group,batch"
+                className="w-full px-3 py-2 font-mono text-xs bg-white border border-blue-200 rounded-xl"
+              />
+
+              <button
+                type="button"
+                onClick={handleApplyCsv}
+                disabled={!csvText.trim()}
+                className="w-full px-4 py-2.5 text-xs font-bold text-white bg-[#4189DD] hover:bg-blue-700 disabled:opacity-50 rounded-xl transition-colors min-h-[40px]"
+              >
+                Import CSV
+              </button>
+            </div>
+
+            <div className="bg-white border-2 border-red-200 rounded-2xl p-5 sm:p-6 space-y-3 shadow-xs">
+              <h3 className="font-display text-sm font-bold text-slate-950">
+                Reset Default Data
+              </h3>
+
+              {confirmReset ? (
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleResetSeed}
+                    className="px-3.5 py-2 text-xs font-bold text-white bg-[#DC2626] hover:bg-red-700 rounded-xl min-h-[38px]"
+                  >
+                    Confirm Reset
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReset(false)}
+                    className="px-3.5 py-2 text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl min-h-[38px]"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#DC2626] hover:bg-red-700 rounded-xl transition-colors min-h-[38px]"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Reset Seed</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}
