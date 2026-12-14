@@ -46,6 +46,7 @@ export interface CourseInfo {
 export interface PublicAppInfo {
   courseInfo: CourseInfo;
   deadlineIso: string;
+  appClosed?: boolean;
 }
 
 export interface StudentWorkspace {
@@ -100,6 +101,7 @@ export interface ActivityOverview {
 export interface AppState {
   courseInfo: CourseInfo;
   deadlineIso: string;
+  appClosed?: boolean;
   roster: Student[];
   groups: Record<GroupCode, GroupData>;
   practiceProgress: Record<string, Record<string, QuestionPractice>>; // studentId -> questionId -> practice

@@ -6,12 +6,14 @@ interface CountdownBannerProps {
   deadlineIso: string;
   compact?: boolean;
   tone?: 'light' | 'dark';
+  forceClosed?: boolean;
 }
 
 export function CountdownBanner({
   deadlineIso,
   compact = false,
   tone = 'light',
+  forceClosed = false,
 }: CountdownBannerProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -23,6 +25,7 @@ export function CountdownBanner({
   }, []);
 
   const parts = formatCountdown(deadlineIso, nowMs);
+  const isClosed = forceClosed || parts.expired;
   const formattedTarget = Number.isNaN(Date.parse(deadlineIso))
     ? 'Unscheduled'
     : new Intl.DateTimeFormat('en-US', {
@@ -32,7 +35,7 @@ export function CountdownBanner({
         year: 'numeric',
       }).format(new Date(deadlineIso));
 
-  const isUrgent = !parts.expired && parts.days === 0 && parts.hours < 24;
+  const isUrgent = !isClosed && parts.days === 0 && parts.hours < 24;
   const isDark = tone === 'dark';
 
   return (
@@ -65,10 +68,10 @@ export function CountdownBanner({
           </span>
         </div>
 
-        {parts.expired ? (
+        {isClosed ? (
           <span
             className={`inline-flex items-center gap-1.5 text-xs sm:text-sm font-extrabold ${
-              isDark ? 'text-red-100 bg-red-600/85 px-2.5 py-0.5 rounded-md' : 'text-[#DC2626]'
+              isDark ? 'text-white bg-[#DC2626] px-3 py-1 rounded-lg' : 'text-[#DC2626]'
             }`}
           >
             <Lock className="w-3.5 h-3.5" aria-hidden="true" />
@@ -95,15 +98,17 @@ export function CountdownBanner({
         )}
       </div>
 
-      {parts.expired ? (
+      {isClosed ? (
         <div
-          className={`text-sm font-bold rounded-lg px-3.5 py-2.5 ${
+          className={`text-sm sm:text-base font-extrabold rounded-lg px-4 py-3 ${
             isDark
-              ? 'bg-red-600/30 text-white border border-red-300/40'
+              ? 'bg-[#DC2626]/90 text-white border border-red-300/50'
               : 'bg-red-50 text-[#DC2626] border border-red-200'
           }`}
         >
-          Deadline reached. Leader voting is locked.
+          {forceClosed
+            ? 'This application is currently closed.'
+            : 'Deadline reached. Leader voting is locked.'}
         </div>
       ) : (
         <div className="grid grid-cols-4 gap-2 sm:gap-3" aria-label="Countdown to target date">

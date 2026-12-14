@@ -13,6 +13,8 @@ import {
   parseRosterCsv,
   searchRosterSuggestions,
 } from './groupLogic';
+import { createInitialState } from '../seed/initialState';
+import { GROUP_CODES } from '../types/unigroup';
 import type { ActivityEvent, AssignmentQuestion, GroupCode, GroupData, Student } from '../types/unigroup';
 
 const sampleRoster: Student[] = [
@@ -207,6 +209,19 @@ test('computeActivityOverview tallies unique users, questions visits, and sorts 
   assert.equal(overview.studentStats[1].readyCount, 1);
   assert.equal(overview.studentStats[1].hasVoted, true);
   assert.equal(overview.recentEvents[0].id, '4');
+});
+
+test('createInitialState closes app, locks all groups A-H, and has zero copyrighted modelAnswer entries', () => {
+  const initial = createInitialState();
+  assert.equal(initial.appClosed, true);
+  for (const code of GROUP_CODES) {
+    assert.equal(initial.groups[code].groupAccessLocked, true);
+    assert.equal(initial.groups[code].electionLocked, true);
+    for (const q of initial.groups[code].questions) {
+      assert.equal(q.modelAnswer, undefined);
+      assert.equal(q.rubricPrompt, 'Write your own answer.');
+    }
+  }
 });
 
 

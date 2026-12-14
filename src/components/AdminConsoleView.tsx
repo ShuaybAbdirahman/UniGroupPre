@@ -113,6 +113,7 @@ export function AdminConsoleView({
   const [assignmentTitle, setAssignmentTitle] = useState('');
   const [instructions, setInstructions] = useState('');
   const [deadlineLocal, setDeadlineLocal] = useState('');
+  const [appClosed, setAppClosed] = useState(true);
   const [newPin, setNewPin] = useState('');
 
   const [selectedQuestionGroup, setSelectedQuestionGroup] = useState<GroupCode>('A');
@@ -133,6 +134,7 @@ export function AdminConsoleView({
     setAssignmentTitle(next.courseInfo.assignmentTitle);
     setInstructions(next.courseInfo.instructions);
     setDeadlineLocal(toLocalDateTimeInput(next.deadlineIso));
+    setAppClosed(Boolean(next.appClosed));
     setEditingQuestions(
       next.groups[selectedQuestionGroup].questions.map((q) => ({ ...q })),
     );
@@ -245,6 +247,7 @@ export function AdminConsoleView({
         : adminState.deadlineIso;
       const updated = await updateAdminSettingsApi(adminPin, {
         deadlineIso: isoDeadline,
+        appClosed,
         courseInfo: {
           title: courseTitle,
           assignmentTitle,
@@ -856,9 +859,54 @@ export function AdminConsoleView({
             onSubmit={handleSaveSettings}
             className="lg:col-span-5 bg-white border-2 border-blue-200 rounded-2xl p-5 sm:p-6 space-y-4 shadow-xs"
           >
-            <div className="flex items-center gap-2 text-sm font-bold text-slate-950">
-              <CalendarClock className="w-4 h-4 text-[#4189DD]" aria-hidden="true" />
-              <h2>Target Date & Settings</h2>
+            <div className="flex items-center justify-between gap-2 text-sm font-bold text-slate-950">
+              <div className="flex items-center gap-2">
+                <CalendarClock className="w-4 h-4 text-[#4189DD]" aria-hidden="true" />
+                <h2>Target Date & Settings</h2>
+              </div>
+              <span
+                className={`text-xs font-extrabold px-2.5 py-1 rounded-lg ${
+                  appClosed
+                    ? 'bg-red-100 text-[#DC2626]'
+                    : 'bg-emerald-100 text-emerald-800'
+                }`}
+              >
+                {appClosed ? 'App Closed' : 'App Open'}
+              </span>
+            </div>
+
+            <div>
+              <span className="block text-xs font-bold text-slate-700 mb-1.5">
+                App Status
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAppClosed(true)}
+                  aria-pressed={appClosed}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-extrabold rounded-xl border transition-colors min-h-[40px] ${
+                    appClosed
+                      ? 'bg-[#DC2626] border-[#DC2626] text-white'
+                      : 'bg-white border-blue-200 text-slate-700 hover:border-[#DC2626]'
+                  }`}
+                >
+                  <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Closed</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAppClosed(false)}
+                  aria-pressed={!appClosed}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-extrabold rounded-xl border transition-colors min-h-[40px] ${
+                    !appClosed
+                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                      : 'bg-white border-blue-200 text-slate-700 hover:border-emerald-500'
+                  }`}
+                >
+                  <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Open</span>
+                </button>
+              </div>
             </div>
 
             <div>
@@ -1144,9 +1192,9 @@ export function AdminConsoleView({
 
                 <textarea
                   id={`q-model-${idx}`}
-                  aria-label={`Question ${idx + 1} Verified Answer`}
+                  aria-label={`Question ${idx + 1} Custom Answer`}
                   rows={4}
-                  placeholder="Verified Answer (optional)"
+                  placeholder="Custom Answer (optional)"
                   value={q.modelAnswer ?? ''}
                   onChange={(e) => {
                     const next = [...editingQuestions];

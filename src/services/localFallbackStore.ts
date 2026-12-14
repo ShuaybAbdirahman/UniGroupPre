@@ -47,20 +47,36 @@ function loadStaticBundle(): StaticBundle {
             }
             existingGroup.questions = existingGroup.questions.map((q, idx) => {
               const seedQ = seedGroup.questions[idx];
-              if (!q.modelAnswer && seedQ?.modelAnswer) {
-                return { ...q, modelAnswer: seedQ.modelAnswer };
-              }
-              return q;
+              const { modelAnswer: _removedModelAnswer, ...cleanQuestion } = q;
+              void _removedModelAnswer;
+              return {
+                ...cleanQuestion,
+                ...(seedQ
+                  ? {
+                      rubricPrompt: seedQ.rubricPrompt,
+                      checklistItems: seedQ.checklistItems,
+                    }
+                  : {}),
+              };
             });
+          }
+        }
+        if (typeof parsed.state.appClosed !== 'boolean') {
+          parsed.state.appClosed = true;
+          for (const code of GROUP_CODES) {
+            parsed.state.groups[code].groupAccessLocked = true;
+            parsed.state.groups[code].electionLocked = true;
           }
         }
         if (!Array.isArray(parsed.state.activityLog)) {
           parsed.state.activityLog = [];
         }
-        return {
+        const migrated: StaticBundle = {
           adminPin: parsed.adminPin || DEFAULT_ADMIN_PIN,
           state: parsed.state,
         };
+        saveStaticBundle(migrated);
+        return migrated;
       }
     }
   } catch {
@@ -133,11 +149,15 @@ export const localFallbackStore = {
     return {
       courseInfo: bundle.state.courseInfo,
       deadlineIso: bundle.state.deadlineIso,
+      appClosed: Boolean(bundle.state.appClosed),
     };
   },
 
   loginByMode(mode: LoginMode, value: string): { student: Student; workspace: StudentWorkspace } {
     const bundle = loadStaticBundle();
+    if (bundle.state.appClosed) {
+      throw new Error('The application is currently closed.');
+    }
     const student = matchStudentByMode(bundle.state.roster, mode, value);
     if (!student) {
       throw new Error(
@@ -159,6 +179,9 @@ export const localFallbackStore = {
 
   getStudentWorkspace(studentId: string): StudentWorkspace {
     const bundle = loadStaticBundle();
+    if (bundle.state.appClosed) {
+      throw new Error('The application is currently closed.');
+    }
     const normalizedId = studentId.trim().toUpperCase();
     const student = bundle.state.roster.find((s) => s.studentId.toUpperCase() === normalizedId);
     if (!student) {
@@ -172,6 +195,9 @@ export const localFallbackStore = {
 
   castVote(voterIdRaw: string, candidateIdRaw: string): GroupData {
     const bundle = loadStaticBundle();
+    if (bundle.state.appClosed) {
+      throw new Error('The application is currently closed.');
+    }
     const voterId = voterIdRaw.trim().toUpperCase();
     const candidateId = candidateIdRaw.trim().toUpperCase();
     const voter = bundle.state.roster.find((s) => s.studentId.toUpperCase() === voterId);
@@ -216,6 +242,9 @@ export const localFallbackStore = {
     practice: Partial<QuestionPractice>,
   ): { studentId: string; questionId: string; practice: QuestionPractice } {
     const bundle = loadStaticBundle();
+    if (bundle.state.appClosed) {
+      throw new Error('The application is currently closed.');
+    }
     const studentId = studentIdRaw.trim().toUpperCase();
     const student = bundle.state.roster.find((s) => s.studentId.toUpperCase() === studentId);
     if (!student) {
@@ -298,12 +327,15 @@ export const localFallbackStore = {
 
   updateAdminSettings(
     pin: string,
-    payload: { deadlineIso?: string; courseInfo?: CourseInfo; newPin?: string },
+    payload: { deadlineIso?: string; courseInfo?: CourseInfo; newPin?: string; appClosed?: boolean },
   ): AppState {
     const bundle = loadStaticBundle();
     assertAdminPin(bundle, pin);
     if (payload.deadlineIso && !Number.isNaN(Date.parse(payload.deadlineIso))) {
       bundle.state.deadlineIso = new Date(payload.deadlineIso).toISOString();
+    }
+    if (typeof payload.appClosed === 'boolean') {
+      bundle.state.appClosed = payload.appClosed;
     }
     if (payload.courseInfo) {
       bundle.state.courseInfo = {

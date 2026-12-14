@@ -199,7 +199,7 @@ export async function fetchAdminStateApi(pin: string): Promise<AppState> {
 
 export async function updateAdminSettingsApi(
   pin: string,
-  payload: { deadlineIso?: string; courseInfo?: CourseInfo; newPin?: string },
+  payload: { deadlineIso?: string; courseInfo?: CourseInfo; newPin?: string; appClosed?: boolean },
 ): Promise<AppState> {
   return withStaticFallback(
     () =>

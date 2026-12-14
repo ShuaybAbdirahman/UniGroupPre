@@ -57,16 +57,34 @@ function loadStore(): PersistedBundle {
             }
             existingGroup.questions = existingGroup.questions.map((q, idx) => {
               const seedQ = seedGroup.questions[idx];
-              if (!q.modelAnswer && seedQ?.modelAnswer) {
-                return { ...q, modelAnswer: seedQ.modelAnswer };
-              }
-              return q;
+              const { modelAnswer: _removedModelAnswer, ...cleanQuestion } = q;
+              void _removedModelAnswer;
+              return {
+                ...cleanQuestion,
+                ...(seedQ
+                  ? {
+                      rubricPrompt: seedQ.rubricPrompt,
+                      checklistItems: seedQ.checklistItems,
+                    }
+                  : {}),
+              };
             });
+          }
+        }
+        if (typeof parsed.state.appClosed !== 'boolean') {
+          parsed.state.appClosed = true;
+          for (const code of GROUP_CODES) {
+            parsed.state.groups[code].groupAccessLocked = true;
+            parsed.state.groups[code].electionLocked = true;
           }
         }
         if (!Array.isArray(parsed.state.activityLog)) {
           parsed.state.activityLog = [];
         }
+        saveStore({
+          adminPin: parsed.adminPin || DEFAULT_ADMIN_PIN,
+          state: parsed.state,
+        });
         return {
           adminPin: parsed.adminPin || DEFAULT_ADMIN_PIN,
           state: parsed.state,
@@ -153,11 +171,17 @@ async function startServer(): Promise<void> {
     res.json({
       courseInfo: store.state.courseInfo,
       deadlineIso: store.state.deadlineIso,
+      appClosed: Boolean(store.state.appClosed),
     });
   });
 
   // Private Student Login: strictly verifies ID OR Full Name and returns ONLY that student's scoped group
   app.post('/api/login', (req, res) => {
+    if (store.state.appClosed) {
+      res.status(403).json({ error: 'The application is currently closed.' });
+      return;
+    }
+
     const mode = req.body?.mode as LoginMode | undefined;
     const value = typeof req.body?.value === 'string' ? req.body.value : '';
     const legacyQuery = typeof req.body?.query === 'string' ? req.body.query : '';
@@ -198,6 +222,10 @@ async function startServer(): Promise<void> {
 
   // Scoped session workspace restore for already-signed-in student
   app.get('/api/workspace/:studentId', (req, res) => {
+    if (store.state.appClosed) {
+      res.status(403).json({ error: 'The application is currently closed.' });
+      return;
+    }
     const studentId = String(req.params.studentId || '').trim().toUpperCase();
     const student = store.state.roster.find(
       (s) => s.studentId.toUpperCase() === studentId,
@@ -217,6 +245,10 @@ async function startServer(): Promise<void> {
 
   // Cast or change leader vote within student's group
   app.post('/api/votes', (req, res) => {
+    if (store.state.appClosed) {
+      res.status(403).json({ error: 'The application is currently closed.' });
+      return;
+    }
     const voterId = String(req.body?.voterId || '').trim().toUpperCase();
     const candidateId = String(req.body?.candidateId || '').trim().toUpperCase();
 
@@ -267,6 +299,10 @@ async function startServer(): Promise<void> {
 
   // Save student practice draft & self-test readiness
   app.put('/api/practice', (req, res) => {
+    if (store.state.appClosed) {
+      res.status(403).json({ error: 'The application is currently closed.' });
+      return;
+    }
     const studentId = String(req.body?.studentId || '').trim().toUpperCase();
     const questionId = String(req.body?.questionId || '').trim();
     const practice = req.body?.practice as Partial<QuestionPractice> | undefined;
@@ -371,13 +407,16 @@ async function startServer(): Promise<void> {
     res.json(store.state);
   });
 
-  // Update course info, deadline, or PIN
+  // Update course info, deadline, appClosed, or PIN
   app.put('/api/admin/settings', (req, res) => {
     if (!requireAdminPin(req, res)) return;
 
-    const { deadlineIso, courseInfo, newPin } = req.body ?? {};
+    const { deadlineIso, courseInfo, newPin, appClosed } = req.body ?? {};
     if (typeof deadlineIso === 'string' && !Number.isNaN(Date.parse(deadlineIso))) {
       store.state.deadlineIso = new Date(deadlineIso).toISOString();
+    }
+    if (typeof appClosed === 'boolean') {
+      store.state.appClosed = appClosed;
     }
     if (courseInfo && typeof courseInfo === 'object') {
       store.state.courseInfo = {

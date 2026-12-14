@@ -28,6 +28,7 @@ const DEFAULT_PUBLIC_INFO: PublicAppInfo = {
     instructions: '',
   },
   deadlineIso: '2026-12-20T18:00:00.000Z',
+  appClosed: true,
 };
 
 export default function App() {
@@ -40,6 +41,13 @@ export default function App() {
   const refreshActiveWorkspace = useCallback(async () => {
     const pub = await fetchPublicInfo();
     setPublicInfo(pub);
+
+    if (pub.appClosed) {
+      clearStudentId();
+      setWorkspace(null);
+      setActiveRoute((prev) => (prev === 'admin' ? 'admin' : 'login'));
+      return;
+    }
 
     const savedId = getSavedStudentId();
     if (savedId) {
@@ -60,6 +68,15 @@ export default function App() {
       try {
         const pub = await fetchPublicInfo();
         if (mounted) setPublicInfo(pub);
+
+        if (pub.appClosed) {
+          clearStudentId();
+          if (mounted) {
+            setWorkspace(null);
+            setActiveRoute('login');
+          }
+          return;
+        }
 
         const params = new URLSearchParams(window.location.search);
         const autostart = params.get('autostart') === '1';
